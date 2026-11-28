@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Self-test a postgres-builds tarball (see README.md).
+# Self-test a postgres-binaries tarball (see README.md).
 #
 #   scripts/selftest.sh dist/pg-18.7-pgch-0.11.1-aarch64-apple-darwin.tar.gz
 #

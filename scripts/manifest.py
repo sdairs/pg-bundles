@@ -12,7 +12,7 @@ API. `file` is relative to the manifest's own URL. Format (schema 1):
     "schema": 1,
     "release": "2026.11.28",
     "built_at": "2026-11-28T00:00:00Z",
-    "source": { "repo": "ClickHouse/postgres-builds", "commit": "<sha>" },
+    "source": { "repo": "ClickHouse/postgres-binaries", "commit": "<sha>" },
     "bundles": [
       {
         "postgres_version": "18.7",
@@ -142,7 +142,7 @@ def generate(args):
         "built_at": args.built_at
         or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": {
-            "repo": args.repo or os.environ.get("GITHUB_REPOSITORY") or "ClickHouse/postgres-builds",
+            "repo": args.repo or os.environ.get("GITHUB_REPOSITORY") or "ClickHouse/postgres-binaries",
             "commit": commit,
         },
         "bundles": bundles,
@@ -254,7 +254,7 @@ def main():
     g.add_argument("--release", required=True, help="release tag, e.g. 2026.11.28")
     g.add_argument("--dist", default=os.path.join(ROOT, "dist"))
     g.add_argument("--output", help="default: <dist>/manifest.json")
-    g.add_argument("--repo", help="default: $GITHUB_REPOSITORY, else ClickHouse/postgres-builds")
+    g.add_argument("--repo", help="default: $GITHUB_REPOSITORY, else ClickHouse/postgres-binaries")
     g.add_argument("--commit", help="default: git rev-parse HEAD, else $GITHUB_SHA")
     g.add_argument("--built-at", help="default: now (UTC)")
     g.set_defaults(func=generate)

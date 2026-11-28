@@ -107,7 +107,7 @@ jobs:
   # PRs opened with GITHUB_TOKEN do not trigger pull_request workflows, so call
   # build.yml directly to build and self-test every bundle on the PR commit.
   # Note for branch protection: check runs from this workflow_call attach to the
-  # triggering main commit rather than the PR head SHA. If ClickHouse/postgres-builds
+  # triggering main commit rather than the PR head SHA. If ClickHouse/postgres-binaries
   # enables required status checks on main, either close/reopen the PR (or push
   # with a GitHub App token) so pull_request checks attach to the PR head commit.
   build:

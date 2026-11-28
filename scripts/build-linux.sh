@@ -41,7 +41,7 @@ TTY=(); [ -t 1 ] && TTY=(-t)
 exec docker run --rm ${TTY[@]+"${TTY[@]}"} --platform "$PLATFORM" \
   -v "$ROOT:/work" -w /work \
   -e PG_MAJOR="${PG_MAJOR:-}" -e JOBS="${JOBS:-}" -e PGB_CLEAN="${PGB_CLEAN:-0}" -e PGB_KEEP_INCLUDE="${PGB_KEEP_INCLUDE:-0}" \
-  -e PGB_COMMIT="$COMMIT" -e PGB_DIRTY="$DIRTY" -e PGB_REPO="${PGB_REPO:-${GITHUB_REPOSITORY:-ClickHouse/postgres-builds}}" \
+  -e PGB_COMMIT="$COMMIT" -e PGB_DIRTY="$DIRTY" -e PGB_REPO="${PGB_REPO:-${GITHUB_REPOSITORY:-ClickHouse/postgres-binaries}}" \
   -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e SETUP="$SETUP" \
   "$IMAGE" sh -euc '
     eval "$SETUP"

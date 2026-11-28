@@ -1,4 +1,4 @@
-# postgres-builds
+# postgres-binaries
 
 Relocatable PostgreSQL + [`pg_clickhouse`](https://github.com/ClickHouse/pg_clickhouse)
 tarballs so [`clickhousectl`](https://github.com/ClickHouse/clickhousectl) can run local
@@ -33,9 +33,9 @@ Each release publishes **12 bundles**: PostgreSQL majors **`17`**, **`18`**, and
 Canonical unauthenticated URLs (also mirrored as GitHub Release assets):
 
 ```text
-https://builds.clickhouse.com/postgres-builds/latest.txt
-https://builds.clickhouse.com/postgres-builds/<tag>/manifest.json
-https://builds.clickhouse.com/postgres-builds/<tag>/<file>
+https://builds.clickhouse.com/postgres-binaries/latest.txt
+https://builds.clickhouse.com/postgres-binaries/<tag>/manifest.json
+https://builds.clickhouse.com/postgres-binaries/<tag>/<file>
 ```
 
 Each `<tag>/` prefix is immutable and CDN-cached. `latest.txt` is uploaded last with
@@ -49,7 +49,7 @@ query string (`?t=<nonce>`) when fetching `latest.txt`.
   "schema": 1,
   "release": "2026.11.28",
   "built_at": "2026-11-28T00:00:00Z",
-  "source": { "repo": "ClickHouse/postgres-builds", "commit": "<sha>" },
+  "source": { "repo": "ClickHouse/postgres-binaries", "commit": "<sha>" },
   "bundles": [
     {
       "postgres_version": "19.0",
@@ -71,7 +71,7 @@ query string (`?t=<nonce>`) when fetching `latest.txt`.
 
 ```bash
 shasum -a 256 -c pg-19.0-pgch-0.11.1-aarch64-apple-darwin.tar.gz.sha256
-gh attestation verify pg-19.0-pgch-0.11.1-aarch64-apple-darwin.tar.gz -R ClickHouse/postgres-builds
+gh attestation verify pg-19.0-pgch-0.11.1-aarch64-apple-darwin.tar.gz -R ClickHouse/postgres-binaries
 ```
 
 ## How it works & why
@@ -163,11 +163,11 @@ build recipes or launcher code (downloaded tarballs in `.build/sources/` are kep
    is idempotent (existing S3 objects are reused; existing GitHub Releases update assets
    with `--clobber` and refresh the title and release notes).
 3. **S3 & CDN (`builds.clickhouse.com`):** `upload-builds` and `publish-latest` in
-   `.github/workflows/build.yml` run only on `ClickHouse/postgres-builds` (skipped on
+   `.github/workflows/build.yml` run only on `ClickHouse/postgres-binaries` (skipped on
    forks). They assume OIDC role `arn:aws:iam::542516086801:role/external-s3-upload`
    (`ClickHouse/clickhouse-private`, `tests/ci/terraform/external_s3_upload.tf`) targeting
-   `s3://clickhouse-builds/postgres-builds/`. The role needs `s3:ListBucket` scoped to
-   `postgres-builds/*` (so `HeadObject` returns `404`, not `403`, on missing keys), and
+   `s3://clickhouse-builds/postgres-binaries/`. The role needs `s3:ListBucket` scoped to
+   `postgres-binaries/*` (so `HeadObject` returns `404`, not `403`, on missing keys), and
    CloudFront must forward query strings for `latest.txt?t=...`.
 4. **Manual updates (NOT tracked by `scripts/check-updates.py`):**
    - `libedit` and `ncurses` versions/hashes in `scripts/versions.env`.
@@ -201,6 +201,6 @@ build recipes or launcher code (downloaded tarballs in `.build/sources/` are kep
 ## License
 
 Build scripts, workflows, and documentation in this repository are licensed under the
-[Apache License 2.0](LICENSE). Every bundle includes `share/licenses/postgres-builds.LICENSE`
+[Apache License 2.0](LICENSE). Every bundle includes `share/licenses/postgres-binaries.LICENSE`
 alongside third-party licenses for PostgreSQL, `pg_clickhouse`, and all bundled
 dependencies under `share/licenses/`.

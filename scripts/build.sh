@@ -12,7 +12,7 @@
 #                      more extensions against the bundle); dropped by default
 #   PGB_COMMIT=<sha>   commit recorded in BUNDLE.json (default: git rev-parse HEAD)
 #   PGB_DIRTY=1        with PGB_COMMIT: mark the commit as having local changes
-#   PGB_REPO=<o/r>     repo recorded in BUNDLE.json (default: $GITHUB_REPOSITORY or ClickHouse/postgres-builds)
+#   PGB_REPO=<o/r>     repo recorded in BUNDLE.json (default: $GITHUB_REPOSITORY or ClickHouse/postgres-binaries)
 #
 # Linux bundles are *-unknown-linux-musl and must be built on a musl host
 # (/lib/ld-musl-<arch>.so.1 exists): use scripts/build-linux.sh, which runs
@@ -468,7 +468,7 @@ package() {
 
   # Licences of this repository and all third-party components in the bundle.
   local lic="$PKG/share/licenses"; mkdir -p "$lic"
-  cp "$ROOT/LICENSE" "$lic/postgres-builds.LICENSE"
+  cp "$ROOT/LICENSE" "$lic/postgres-binaries.LICENSE"
   cp "$PB/src/postgresql-$PG_VERSION"/*/COPYRIGHT "$lic/postgresql.txt"
   cp "$PB/src/pg_clickhouse-$PGCH_VERSION"/*/LICENSE.md "$lic/pg_clickhouse.md"
   cp "$PB/src/pg-clickhouse-c-$PGCH_C_COMMIT"/*/LICENSE "$lic/pg-clickhouse-c.txt"
@@ -505,7 +505,7 @@ package() {
   elif [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
     dirty=", \"dirty\": true"
   fi
-  repo="${PGB_REPO:-${GITHUB_REPOSITORY:-ClickHouse/postgres-builds}}"
+  repo="${PGB_REPO:-${GITHUB_REPOSITORY:-ClickHouse/postgres-binaries}}"
   deps_json="\"openssl\": \"$OPENSSL_VERSION\", \"curl\": \"$CURL_VERSION\", \"lz4\": \"$LZ4_VERSION\", \"zstd\": \"$ZSTD_VERSION\""
   local platform_json
   if [ "$LIBC" = musl ]; then

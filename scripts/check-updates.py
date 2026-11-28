@@ -59,7 +59,7 @@ def vtuple(version):
 
 
 def _http(url, binary=False):
-    headers = {"User-Agent": "postgres-builds-check-updates"}
+    headers = {"User-Agent": "postgres-binaries-check-updates"}
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if token and url.startswith("https://api.github.com/"):
         headers["Authorization"] = f"Bearer {token}"

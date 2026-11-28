@@ -3,7 +3,7 @@
 ## Reporting a Vulnerability
 
 Please report security vulnerabilities in this repository or its published
-PostgreSQL bundles privately via [GitHub Security Advisories](https://github.com/ClickHouse/postgres-builds/security/advisories/new)
+PostgreSQL bundles privately via [GitHub Security Advisories](https://github.com/ClickHouse/postgres-binaries/security/advisories/new)
 or by emailing `security@clickhouse.com`.
 
 Do not open public GitHub issues for security vulnerabilities.

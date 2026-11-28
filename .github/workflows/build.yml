@@ -4,7 +4,7 @@ name: build
 # and manual dispatch (build + test + manifest validation), as a reusable
 # workflow called by update.yml (testing version-bump PRs), and for CalVer
 # YYYY.MM.DD* tags (build, test, upload to builds.clickhouse.com on
-# ClickHouse/postgres-builds, provenance attestation, GitHub release and
+# ClickHouse/postgres-binaries, provenance attestation, GitHub release and
 # latest.txt).
 on:
   push:
@@ -249,8 +249,8 @@ jobs:
           if-no-files-found: error
 
   # Upload immutable release files to builds.clickhouse.com under
-  # s3://clickhouse-builds/postgres-builds/<tag>/ before creating the GitHub
-  # Release and before moving latest.txt. Runs only in ClickHouse/postgres-builds
+  # s3://clickhouse-builds/postgres-binaries/<tag>/ before creating the GitHub
+  # Release and before moving latest.txt. Runs only in ClickHouse/postgres-binaries
   # once the external-s3-upload IAM role trusts this repo and prefix
   # (ClickHouse/clickhouse-private tests/ci/terraform/external_s3_upload.tf).
   #
@@ -261,14 +261,14 @@ jobs:
     name: Upload to builds.clickhouse.com
     needs: [manifest]
     runs-on: ubuntu-24.04
-    if: github.ref_type == 'tag' && github.repository == 'ClickHouse/postgres-builds'
+    if: github.ref_type == 'tag' && github.repository == 'ClickHouse/postgres-binaries'
     permissions:
       id-token: write
       contents: read
       attestations: write
     env:
       S3_BUCKET: clickhouse-builds
-      S3_PREFIX: postgres-builds
+      S3_PREFIX: postgres-binaries
       TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -292,7 +292,7 @@ jobs:
           role-to-assume: arn:aws:iam::542516086801:role/external-s3-upload
           aws-region: us-east-1
 
-      # Note: external-s3-upload needs s3:ListBucket scoped to postgres-builds/*
+      # Note: external-s3-upload needs s3:ListBucket scoped to postgres-binaries/*
       # so HeadObject returns 404/Not Found on missing keys instead of 403/Forbidden
       # (which cannot be distinguished from denied access).
       - name: Upload immutable release archives
@@ -342,7 +342,7 @@ jobs:
             fi
           done
 
-      # Verifiable with `gh attestation verify <bundle>.tar.gz -R ClickHouse/postgres-builds`.
+      # Verifiable with `gh attestation verify <bundle>.tar.gz -R ClickHouse/postgres-binaries`.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -456,21 +456,21 @@ jobs:
               --verify-tag ${extra[@]+"${extra[@]}"} "${assets[@]}"
           fi
 
-  # Moves builds.clickhouse.com/postgres-builds/latest.txt forward only after
+  # Moves builds.clickhouse.com/postgres-binaries/latest.txt forward only after
   # both S3 archives and the GitHub Release exist, and verifies the CDN serves
   # both latest.txt and <tag>/manifest.json.
   publish-latest:
     name: Publish latest.txt
     needs: [upload-builds, release]
     runs-on: ubuntu-24.04
-    if: github.ref_type == 'tag' && github.repository == 'ClickHouse/postgres-builds'
+    if: github.ref_type == 'tag' && github.repository == 'ClickHouse/postgres-binaries'
     permissions:
       id-token: write
       contents: read
     env:
       S3_BUCKET: clickhouse-builds
-      S3_PREFIX: postgres-builds
-      BASE_URL: https://builds.clickhouse.com/postgres-builds
+      S3_PREFIX: postgres-binaries
+      BASE_URL: https://builds.clickhouse.com/postgres-binaries
       TAG: ${{ github.ref_name }}
     steps:
       - name: Check tag
@@ -498,7 +498,7 @@ jobs:
         if: steps.tag.outputs.skip != 'true'
         run: |
           # Reading a missing key returns 404/NoSuchKey only when the IAM role
-          # has s3:ListBucket on postgres-builds/*; fail loudly on 403/other errors.
+          # has s3:ListBucket on postgres-binaries/*; fail loudly on 403/other errors.
           key="${S3_PREFIX}/latest.txt"
           if err=$(aws s3 cp "s3://${S3_BUCKET}/${key}" current.txt 2>&1 >/dev/null); then
             current=$(tr -d '[:space:]' < current.txt)
