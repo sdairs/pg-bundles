@@ -47,7 +47,7 @@ query string (`?t=<nonce>`) when fetching `latest.txt`.
 ```json
 {
   "schema": 1,
-  "release": "v0.4.0",
+  "release": "2026.11.28",
   "built_at": "2026-11-28T00:00:00Z",
   "source": { "repo": "ClickHouse/postgres-builds", "commit": "<sha>" },
   "bundles": [
@@ -129,8 +129,8 @@ PGB_CONTAINER_USER=root scripts/selftest-container.sh debian:10 dist/pg-*-x86_64
 # scripts/selftest-root.sh <tarball> directly tests root -> unprivileged privilege drop
 
 # Manifest & update checker (Python 3 stdlib only)
-scripts/manifest.py generate --release v0.0.0-dev
-scripts/manifest.py validate --release v0.0.0-dev --check-source
+scripts/manifest.py generate --release 0000.00.00-dev
+scripts/manifest.py validate --release 0000.00.00-dev --check-source
 scripts/check-updates.py                  # dry run (reports updates, edits nothing)
 scripts/check-updates.py --write          # updates scripts/versions.env
 ```
@@ -150,13 +150,18 @@ build recipes or launcher code (downloaded tarballs in `.build/sources/` are kep
      requires status checks, close/reopen the PR (or push with a GitHub App token).
    - GitHub disables scheduled workflows after 60 days of repo inactivity; re-enable
      `update` in the Actions tab if needed.
-2. **Cutting a release:** review and merge the PR to `main`, then push an annotated tag:
+2. **Cutting a release:** review and merge the PR to `main`, then push a UTC CalVer
+   annotated tag (`YYYY.MM.DD`):
    ```bash
-   git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z
+   TAG=$(date -u +%Y.%m.%d)
+   git tag -a "$TAG" -m "$TAG" && git push origin "$TAG"
    ```
-   Prerelease tags (`vX.Y.Z-rc1`) publish as GitHub prereleases and skip updating
-   `latest.txt`. Re-running a tag workflow is idempotent (existing S3 objects are reused;
-   existing GitHub Releases update assets with `--clobber`).
+   Same-day revisions append `.N` (`2026.11.28.1`); prerelease tags (`2026.11.28-rc1`)
+   publish as GitHub prereleases and skip updating `latest.txt`. GitHub Release titles
+   summarize the bundled versions (e.g.
+   `2026.11.28 — PG 19.0, 18.7, 17.12 + pg_clickhouse 0.11.1`). Re-running a tag workflow
+   is idempotent (existing S3 objects are reused; existing GitHub Releases update assets
+   with `--clobber` and refresh the title and release notes).
 3. **S3 & CDN (`builds.clickhouse.com`):** `upload-builds` and `publish-latest` in
    `.github/workflows/build.yml` run only on `ClickHouse/postgres-builds` (skipped on
    forks). They assume OIDC role `arn:aws:iam::542516086801:role/external-s3-upload`
