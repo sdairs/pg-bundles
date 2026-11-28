@@ -5,7 +5,7 @@
 #   PG_MAJOR=17 scripts/build-linux.sh aarch64
 #
 # Builds <arch>-unknown-linux-musl in a pinned Alpine image. The bundle ships
-# its own musl loader and runs on any Linux (glibc or musl), see SPEC.md.
+# its own musl loader and runs on any Linux (glibc or musl), see README.md.
 #
 # The repo is bind-mounted at /work; sources are cached in .build/sources and
 # the build tree in .build/<target>, exactly as for a native build. Output:
@@ -41,7 +41,7 @@ TTY=(); [ -t 1 ] && TTY=(-t)
 exec docker run --rm ${TTY[@]+"${TTY[@]}"} --platform "$PLATFORM" \
   -v "$ROOT:/work" -w /work \
   -e PG_MAJOR="${PG_MAJOR:-}" -e JOBS="${JOBS:-}" -e PGB_CLEAN="${PGB_CLEAN:-0}" -e PGB_KEEP_INCLUDE="${PGB_KEEP_INCLUDE:-0}" \
-  -e PGB_COMMIT="$COMMIT" -e PGB_DIRTY="$DIRTY" -e PGB_REPO="${PGB_REPO:-${GITHUB_REPOSITORY:-ClickHouse/postgres-builds}}" \
+  -e PGB_COMMIT="$COMMIT" -e PGB_DIRTY="$DIRTY" -e PGB_REPO="${PGB_REPO:-${GITHUB_REPOSITORY:-ClickHouse/postgres-binaries}}" \
   -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e SETUP="$SETUP" \
   "$IMAGE" sh -euc '
     eval "$SETUP"

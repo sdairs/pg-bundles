@@ -2,13 +2,14 @@ name: build
 
 # Builds and self-tests every bundle. Runs for pushes to main, pull requests
 # and manual dispatch (build + test + manifest validation), as a reusable
-# workflow called by update.yml (testing version-bump PRs), and for v* tags
-# (build, test, upload to builds.clickhouse.com on ClickHouse/postgres-builds,
-# provenance attestation, GitHub release and latest.txt).
+# workflow called by update.yml (testing version-bump PRs), and for CalVer
+# YYYY.MM.DD* tags (build, test, upload to builds.clickhouse.com on
+# ClickHouse/postgres-binaries, provenance attestation, GitHub release and
+# latest.txt).
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ["20[0-9][0-9].[0-9][0-9].[0-9][0-9]*"]
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -193,7 +194,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       # A real tag for a release; a placeholder otherwise.
-      RELEASE: ${{ (github.ref_type == 'tag' && github.ref_name) || 'v0.0.0-dev' }}
+      RELEASE: ${{ (github.ref_type == 'tag' && github.ref_name) || '0000.00.00-dev' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -248,8 +249,8 @@ jobs:
           if-no-files-found: error
 
   # Upload immutable release files to builds.clickhouse.com under
-  # s3://clickhouse-builds/postgres-builds/<tag>/ before creating the GitHub
-  # Release and before moving latest.txt. Runs only in ClickHouse/postgres-builds
+  # s3://clickhouse-builds/postgres-binaries/<tag>/ before creating the GitHub
+  # Release and before moving latest.txt. Runs only in ClickHouse/postgres-binaries
   # once the external-s3-upload IAM role trusts this repo and prefix
   # (ClickHouse/clickhouse-private tests/ci/terraform/external_s3_upload.tf).
   #
@@ -260,14 +261,14 @@ jobs:
     name: Upload to builds.clickhouse.com
     needs: [manifest]
     runs-on: ubuntu-24.04
-    if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'ClickHouse/postgres-builds'
+    if: github.ref_type == 'tag' && github.repository == 'ClickHouse/postgres-binaries'
     permissions:
       id-token: write
       contents: read
       attestations: write
     env:
       S3_BUCKET: clickhouse-builds
-      S3_PREFIX: postgres-builds
+      S3_PREFIX: postgres-binaries
       TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -291,6 +292,9 @@ jobs:
           role-to-assume: arn:aws:iam::542516086801:role/external-s3-upload
           aws-region: us-east-1
 
+      # Note: external-s3-upload needs s3:ListBucket scoped to postgres-binaries/*
+      # so HeadObject returns 404/Not Found on missing keys instead of 403/Forbidden
+      # (which cannot be distinguished from denied access).
       - name: Upload immutable release archives
         run: |
           for f in dist/pg-*.tar.gz; do
@@ -300,15 +304,20 @@ jobs:
               echo "Keep: s3://${S3_BUCKET}/${key} already exists; using the published copy"
               aws s3 cp "s3://${S3_BUCKET}/${key}" "$f"
               (cd dist && sha256sum "$base" > "${base}.sha256")
-            elif echo "$err" | grep -q "Not Found"; then
+            elif echo "$err" | grep -qE "Not Found|404"; then
               aws s3 cp "$f" "s3://${S3_BUCKET}/${key}" --content-type application/gzip
             else
               echo "::error::head-object failed for ${key}: ${err}"
               exit 1
             fi
             sha_key="${key}.sha256"
-            if ! aws s3api head-object --bucket "$S3_BUCKET" --key "$sha_key" >/dev/null 2>&1; then
+            if err=$(aws s3api head-object --bucket "$S3_BUCKET" --key "$sha_key" 2>&1 >/dev/null); then
+              echo "Keep: s3://${S3_BUCKET}/${sha_key} already exists"
+            elif echo "$err" | grep -qE "Not Found|404"; then
               aws s3 cp "${f}.sha256" "s3://${S3_BUCKET}/${sha_key}" --content-type text/plain
+            else
+              echo "::error::head-object failed for ${sha_key}: ${err}"
+              exit 1
             fi
           done
 
@@ -325,7 +334,7 @@ jobs:
             if err=$(aws s3api head-object --bucket "$S3_BUCKET" --key "$key" 2>&1 >/dev/null); then
               echo "Keep: s3://${S3_BUCKET}/${key} already exists; using the published copy"
               aws s3 cp "s3://${S3_BUCKET}/${key}" "dist/${name}"
-            elif echo "$err" | grep -q "Not Found"; then
+            elif echo "$err" | grep -qE "Not Found|404"; then
               aws s3 cp "dist/${name}" "s3://${S3_BUCKET}/${key}" --content-type "$ctype"
             else
               echo "::error::head-object failed for ${key}: ${err}"
@@ -333,7 +342,7 @@ jobs:
             fi
           done
 
-      # Verifiable with `gh attestation verify <bundle>.tar.gz -R ClickHouse/postgres-builds`.
+      # Verifiable with `gh attestation verify <bundle>.tar.gz -R ClickHouse/postgres-binaries`.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -357,7 +366,7 @@ jobs:
     name: Create Release
     needs: [manifest, upload-builds]
     if: >-
-      always() && startsWith(github.ref, 'refs/tags/v') &&
+      always() && github.ref_type == 'tag' &&
       needs.manifest.result == 'success' &&
       (needs.upload-builds.result == 'success' || needs.upload-builds.result == 'skipped')
     runs-on: ubuntu-24.04
@@ -413,43 +422,83 @@ jobs:
 
       # gh uploads the assets to a draft and publishes it last, so
       # releases/latest never points at a release without its manifest.
+      # Idempotent on re-run: if the release already exists, update its assets
+      # with --clobber rather than failing with already_exists. Prerelease tags
+      # (containing "-") are marked --prerelease so they never become Latest.
       - name: Create GitHub Release
         run: |
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file dist/notes.md \
-            --verify-tag dist/pg-*.tar.gz dist/pg-*.tar.gz.sha256 dist/SHA256SUMS dist/manifest.json
+          TITLE=$(python3 - "$TAG" dist/manifest.json <<'PY'
+          import json, sys
+          tag, path = sys.argv[1], sys.argv[2]
+          m = json.load(open(path, encoding="utf-8"))
+          pgs = sorted(
+              {b["postgres_version"] for b in m["bundles"]},
+              key=lambda v: tuple(int(p) for p in v.split(".")),
+              reverse=True,
+          )
+          exts = [f"{k} {v}" for k, v in sorted(m["bundles"][0]["extensions"].items())]
+          ext_part = f" + {', '.join(exts)}" if exts else ""
+          print(f"{tag} — PG {', '.join(pgs)}{ext_part}")
+          PY
+          )
+          echo "Release title: ${TITLE}"
+          assets=(dist/pg-*.tar.gz dist/pg-*.tar.gz.sha256 dist/SHA256SUMS dist/manifest.json)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; uploading assets with --clobber"
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TITLE" --notes-file dist/notes.md
+          else
+            extra=()
+            if [[ "$TAG" == *-* ]]; then
+              extra+=(--prerelease)
+            fi
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TITLE" --notes-file dist/notes.md \
+              --verify-tag ${extra[@]+"${extra[@]}"} "${assets[@]}"
+          fi
 
-  # Moves builds.clickhouse.com/postgres-builds/latest.txt forward only after
+  # Moves builds.clickhouse.com/postgres-binaries/latest.txt forward only after
   # both S3 archives and the GitHub Release exist, and verifies the CDN serves
   # both latest.txt and <tag>/manifest.json.
   publish-latest:
     name: Publish latest.txt
     needs: [upload-builds, release]
     runs-on: ubuntu-24.04
-    if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'ClickHouse/postgres-builds'
+    if: github.ref_type == 'tag' && github.repository == 'ClickHouse/postgres-binaries'
     permissions:
       id-token: write
       contents: read
     env:
       S3_BUCKET: clickhouse-builds
-      S3_PREFIX: postgres-builds
-      BASE_URL: https://builds.clickhouse.com/postgres-builds
+      S3_PREFIX: postgres-binaries
+      BASE_URL: https://builds.clickhouse.com/postgres-binaries
       TAG: ${{ github.ref_name }}
     steps:
       - name: Check tag
+        id: tag
         run: |
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::latest.txt takes only vX.Y.Z tags, got ${TAG}"
+          if [[ "$TAG" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?-.+$ ]]; then
+            echo "::notice::Skipping latest.txt update for prerelease tag ${TAG}"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! [[ "$TAG" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]+)?$ ]]; then
+            echo "::error::latest.txt takes only YYYY.MM.DD or YYYY.MM.DD.N tags (prereleases YYYY.MM.DD-... are skipped), got ${TAG}"
             exit 1
           fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
 
       - name: Configure AWS credentials
+        if: steps.tag.outputs.skip != 'true'
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: arn:aws:iam::542516086801:role/external-s3-upload
           aws-region: us-east-1
 
       - name: Upload latest.txt
+        if: steps.tag.outputs.skip != 'true'
         run: |
+          # Reading a missing key returns 404/NoSuchKey only when the IAM role
+          # has s3:ListBucket on postgres-binaries/*; fail loudly on 403/other errors.
           key="${S3_PREFIX}/latest.txt"
           if err=$(aws s3 cp "s3://${S3_BUCKET}/${key}" current.txt 2>&1 >/dev/null); then
             current=$(tr -d '[:space:]' < current.txt)
@@ -460,6 +509,7 @@ jobs:
             exit 1
           fi
           echo "Current latest.txt: ${current:-<none>}"
+          # Strip optional leading 'v' so CalVer tags advance past legacy vX.Y.Z tags.
           if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "${current#v}" "${TAG#v}" | sort -V | tail -n1)" != "${TAG#v}" ]; then
             echo "::notice::latest.txt already points at newer ${current}; leaving it"
             echo "EXPECTED=${current}" >> "$GITHUB_ENV"
@@ -473,6 +523,7 @@ jobs:
       # Clients add a unique query string because builds.clickhouse.com caches
       # every path for days; verify through the same route they use.
       - name: Verify builds.clickhouse.com serves it
+        if: steps.tag.outputs.skip != 'true'
         run: |
           for attempt in 1 2 3 4 5; do
             served=$(curl -fsSL "${BASE_URL}/latest.txt?t=$(date +%s)-${attempt}" | tr -d '[:space:]' || true)

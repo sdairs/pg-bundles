@@ -58,8 +58,8 @@ def vtuple(version):
     return tuple(int(x) for x in version.split("."))
 
 
-def http(url, binary=False):
-    headers = {"User-Agent": "postgres-builds-check-updates"}
+def _http(url, binary=False):
+    headers = {"User-Agent": "postgres-binaries-check-updates"}
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if token and url.startswith("https://api.github.com/"):
         headers["Authorization"] = f"Bearer {token}"
@@ -68,13 +68,28 @@ def http(url, binary=False):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120) as r:
                 data = r.read()
-                return data if binary else data.decode("utf-8", "replace")
+                return (data if binary else data.decode("utf-8", "replace")), r.headers
         except (urllib.error.URLError, OSError) as e:
             last = e
             if isinstance(e, urllib.error.HTTPError) and e.code in (403, 404):
                 break
             time.sleep(3 * (attempt + 1))
     raise RuntimeError(f"GET {url}: {last}")
+
+
+def http(url, binary=False):
+    data, _ = _http(url, binary=binary)
+    return data
+
+
+def _next_link(headers):
+    """Return the URL for rel="next" from an HTTP Link header, or None."""
+    link = headers.get("Link") or ""
+    for part in link.split(","):
+        m = re.match(r'\s*<([^>]+)>\s*;\s*(.*)', part)
+        if m and re.search(r'(?:^|;\s*)rel="?next"?(?:\s*;|$)', m.group(2)):
+            return m.group(1)
+    return None
 
 
 def download_sha256(url):
@@ -113,8 +128,19 @@ class Versions:
 
 
 # ------------------------------------------------------------- GitHub API ----
-def github_releases(repo):
-    return json.loads(http(f"https://api.github.com/repos/{repo}/releases?per_page=100"))
+def github_releases(repo, max_pages=10):
+    releases = []
+    url = f"https://api.github.com/repos/{repo}/releases?per_page=100"
+    for _ in range(max_pages):
+        body, headers = _http(url)
+        page = json.loads(body)
+        if not isinstance(page, list):
+            raise RuntimeError(f"unexpected GitHub releases response for {repo}")
+        releases.extend(page)
+        url = _next_link(headers)
+        if not url:
+            break
+    return releases
 
 
 def github_candidates(repo, tag_re):

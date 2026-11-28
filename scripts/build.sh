@@ -12,7 +12,7 @@
 #                      more extensions against the bundle); dropped by default
 #   PGB_COMMIT=<sha>   commit recorded in BUNDLE.json (default: git rev-parse HEAD)
 #   PGB_DIRTY=1        with PGB_COMMIT: mark the commit as having local changes
-#   PGB_REPO=<o/r>     repo recorded in BUNDLE.json (default: $GITHUB_REPOSITORY or ClickHouse/postgres-builds)
+#   PGB_REPO=<o/r>     repo recorded in BUNDLE.json (default: $GITHUB_REPOSITORY or ClickHouse/postgres-binaries)
 #
 # Linux bundles are *-unknown-linux-musl and must be built on a musl host
 # (/lib/ld-musl-<arch>.so.1 exists): use scripts/build-linux.sh, which runs
@@ -28,6 +28,7 @@
 #   .build/<target>/pg-<ver>/pkg/<name>/     the bundle tree that gets tarred
 #   .build/<target>/pg-<ver>/stamps/    stamps for the PostgreSQL / pg_clickhouse steps
 set -euo pipefail
+umask 022
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=versions.env
@@ -41,7 +42,7 @@ OS="$(uname -s)"
 ARCH="$(uname -m)"
 LIBC=""
 if [ "$OS" = Linux ]; then
-  # Only musl bundles are built (they run on glibc hosts too, see SPEC.md).
+  # Only musl bundles are built (they run on glibc hosts too, see README.md).
   [ -e "/lib/ld-musl-$ARCH.so.1" ] \
     || die "Linux bundles are built on a musl host; run scripts/build-linux.sh (Alpine container) instead"
   LIBC=musl
@@ -193,11 +194,15 @@ build_openssl() {
   local s="openssl-$OPENSSL_VERSION"; done_p "$s" && return
   log "building $s ($OPENSSL_PLATFORM, openssldir=$OPENSSL_DIR)"
   local d; d="$(unpack "$OPENSSL_URL" "$OPENSSL_SHA256" "$s")"
+  local extra=()
+  # Pass as a Configure option so OpenSSL appends it to its target CFLAGS
+  # rather than replacing its own optimisation flags.
+  [ "$OS" = Darwin ] && extra=(-Werror=unguarded-availability-new)
   # Shared: libcrypto is used by postgres, libpq, pg_dump & co, pgcrypto,
   # sslinfo and pg_clickhouse; static linking would copy it into each of them.
   (cd "$d" && ./Configure "$OPENSSL_PLATFORM" --prefix="$DEPS" --libdir=lib \
       --openssldir="$OPENSSL_DIR" shared no-module no-tests no-docs no-apps \
-      no-legacy >/dev/null \
+      no-legacy ${extra[@]+"${extra[@]}"} >/dev/null \
     && make -j"$JOBS" build_libs >/dev/null && make install_dev >/dev/null)
   rm -f "$DEPS/lib/libssl.a" "$DEPS/lib/libcrypto.a"
   mark "$s"
@@ -461,8 +466,9 @@ package() {
     find "$DEPS/lib" -maxdepth 1 -name "$pat" \( -name '*.so*' -o -name '*.dylib' \) -exec cp -a {} "$PKG/lib/" \;
   done
 
-  # Licences of everything statically linked into the bundle.
+  # Licences of this repository and all third-party components in the bundle.
   local lic="$PKG/share/licenses"; mkdir -p "$lic"
+  cp "$ROOT/LICENSE" "$lic/postgres-binaries.LICENSE"
   cp "$PB/src/postgresql-$PG_VERSION"/*/COPYRIGHT "$lic/postgresql.txt"
   cp "$PB/src/pg_clickhouse-$PGCH_VERSION"/*/LICENSE.md "$lic/pg_clickhouse.md"
   cp "$PB/src/pg-clickhouse-c-$PGCH_C_COMMIT"/*/LICENSE "$lic/pg-clickhouse-c.txt"
@@ -499,7 +505,7 @@ package() {
   elif [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
     dirty=", \"dirty\": true"
   fi
-  repo="${PGB_REPO:-${GITHUB_REPOSITORY:-ClickHouse/postgres-builds}}"
+  repo="${PGB_REPO:-${GITHUB_REPOSITORY:-ClickHouse/postgres-binaries}}"
   deps_json="\"openssl\": \"$OPENSSL_VERSION\", \"curl\": \"$CURL_VERSION\", \"lz4\": \"$LZ4_VERSION\", \"zstd\": \"$ZSTD_VERSION\""
   local platform_json
   if [ "$LIBC" = musl ]; then
@@ -521,6 +527,10 @@ package() {
 }
 EOF
 
+  # Ensure every file and directory is world-readable/traversable (and not
+  # group/world-writable) so root->unprivileged execution works out of the box.
+  chmod -R a+rX,go-w "$PKG"
+
   local tgz="$DIST/$NAME.tar.gz"
   rm -f "$tgz" "$tgz.sha256"
   if tar --version 2>/dev/null | grep 'GNU tar' >/dev/null; then
@@ -528,7 +538,7 @@ EOF
     (cd "$PKG_ROOT" && find "$NAME" -print0 | LC_ALL=C sort -z \
       | tar --owner=0 --group=0 --numeric-owner --no-recursion --null -T - -cf -) | gzip -9n >"$tgz"
   else
-    COPYFILE_DISABLE=1 tar -C "$PKG_ROOT" --uid 0 --gid 0 --no-xattrs --no-mac-metadata -cf - "$NAME" | gzip -9n >"$tgz"
+    COPYFILE_DISABLE=1 tar -C "$PKG_ROOT" --uid 0 --gid 0 --uname "" --gname "" --no-xattrs --no-mac-metadata -cf - "$NAME" | gzip -9n >"$tgz"
   fi
   (cd "$DIST" && sha256 "$NAME.tar.gz" >"$NAME.tar.gz.sha256")
   local csize esize

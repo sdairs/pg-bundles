@@ -20,9 +20,12 @@
  * and lib/ from it, and finds sibling programs (initdb -> postgres, pg_ctl ->
  * postgres, pg_dumpall -> pg_dump) as bin/ launchers, so those go through the
  * loader as well. --preload= drops a host LD_PRELOAD (glibc objects) for the
- * bundle's processes; the environment itself is passed on unchanged.
+ * bundle's processes. If neither SSL_CERT_FILE nor SSL_CERT_DIR is set and
+ * OpenSSL's compiled-in /etc/ssl/cert.pem is absent, SSL_CERT_FILE is set to
+ * the first readable standard distro CA bundle; the rest of the environment is
+ * passed on unchanged.
  *
- * Built by scripts/build.sh with: cc -static -Os -s
+ * Built by scripts/build.sh with: cc -static -Os -s -Wall -Werror
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -35,15 +38,46 @@
 static void die(const char *what, const char *arg)
 {
 	int e = errno;
-	fprintf(stderr, "postgres-builds launcher: %s %s: %s\n", what, arg ? arg : "", strerror(e));
+	fprintf(stderr, "postgres-binaries launcher: %s %s: %s\n", what, arg ? arg : "", strerror(e));
 	exit(127);
+}
+
+static void configure_tls_ca_bundle(void)
+{
+	const char *cert_file = getenv("SSL_CERT_FILE");
+	const char *cert_dir = getenv("SSL_CERT_DIR");
+	if ((cert_file && cert_file[0] != '\0') || (cert_dir && cert_dir[0] != '\0'))
+		return;
+	if (access("/etc/ssl/cert.pem", R_OK) == 0)
+		return;
+
+	static const char *const candidates[] = {
+		"/etc/pki/tls/certs/ca-bundle.crt",                 /* RHEL 7/8, CentOS 7, Rocky/Alma 8, AL2 */
+		"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", /* RHEL/Fedora p11-kit canonical */
+		"/etc/ssl/ca-bundle.pem",                           /* openSUSE / SLES */
+		"/etc/ssl/certs/ca-certificates.crt",               /* Debian, Ubuntu, Gentoo, NixOS */
+	};
+	for (size_t k = 0; k < sizeof candidates / sizeof candidates[0]; k++) {
+		if (access(candidates[k], R_OK) == 0) {
+			setenv("SSL_CERT_FILE", candidates[k], 0);
+			return;
+		}
+	}
 }
 
 int main(int argc, char **argv)
 {
-	char self[PATH_MAX];
-	ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+	if (argc < 1) {
+		errno = EINVAL;
+		die("missing argv[0]", NULL);
+	}
 
+	char self[PATH_MAX];
+	ssize_t n = readlink("/proc/self/exe", self, sizeof self);
+	if (n >= (ssize_t) sizeof self) {
+		errno = ENAMETOOLONG;
+		die("path too long", "/proc/self/exe");
+	}
 	if (n > 0)
 		self[n] = '\0';
 	else if (!argv[0] || !strchr(argv[0], '/') || !realpath(argv[0], self))
@@ -70,6 +104,8 @@ int main(int argc, char **argv)
 		errno = ENAMETOOLONG;
 		die("path too long", self);
 	}
+
+	configure_tls_ca_bundle();
 
 	char **nargv = calloc((size_t) argc + 6, sizeof *nargv);
 	if (!nargv)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate and validate the release manifest (manifest.json).
 
-  scripts/manifest.py generate --release v0.3.0 [--dist dist] [--output dist/manifest.json]
+  scripts/manifest.py generate --release 2026.11.28 [--dist dist] [--output dist/manifest.json]
   scripts/manifest.py validate [dist/manifest.json] [--dist dist] [--check-source]
 
 Every release carries a manifest.json asset next to the bundles; clickhousectl
@@ -10,9 +10,9 @@ API. `file` is relative to the manifest's own URL. Format (schema 1):
 
   {
     "schema": 1,
-    "release": "v0.3.0",
-    "built_at": "2026-11-16T00:00:00Z",
-    "source": { "repo": "ClickHouse/postgres-builds", "commit": "<sha>" },
+    "release": "2026.11.28",
+    "built_at": "2026-11-28T00:00:00Z",
+    "source": { "repo": "ClickHouse/postgres-binaries", "commit": "<sha>" },
     "bundles": [
       {
         "postgres_version": "18.7",
@@ -46,6 +46,8 @@ import tarfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCHEMA = 1
+# CalVer snapshot tags: YYYY.MM.DD, optional .N revision, optional -prerelease/-dev.
+RELEASE_RE = re.compile(r"\d{4}\.\d{2}\.\d{2}(?:\.\d+)?(?:-[0-9A-Za-z][0-9A-Za-z.+-]*)?")
 # The targets every release must carry (Rust-style triples, as used by chctl).
 TARGETS = [
     "aarch64-apple-darwin",
@@ -108,8 +110,8 @@ def target_order(target):
 
 
 def generate(args):
-    if not re.fullmatch(r"v[0-9A-Za-z][0-9A-Za-z.+-]*", args.release):
-        die(f"--release must look like v1.2.3, got {args.release!r}")
+    if not RELEASE_RE.fullmatch(args.release):
+        die(f"--release must look like YYYY.MM.DD (optionally .N and/or -suffix), got {args.release!r}")
     files = sorted(f for f in os.listdir(args.dist) if f.startswith("pg-") and f.endswith(".tar.gz"))
     if not files:
         die(f"no pg-*.tar.gz bundles in {args.dist}")
@@ -140,7 +142,7 @@ def generate(args):
         "built_at": args.built_at
         or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": {
-            "repo": args.repo or os.environ.get("GITHUB_REPOSITORY") or "ClickHouse/postgres-builds",
+            "repo": args.repo or os.environ.get("GITHUB_REPOSITORY") or "ClickHouse/postgres-binaries",
             "commit": commit,
         },
         "bundles": bundles,
@@ -168,7 +170,10 @@ def validate(args):
     check(bool(majors) and bool(pgch), f"{args.versions}: PG_MAJORS or PGCH_VERSION not found")
 
     check(m.get("schema") == SCHEMA, f"schema is {m.get('schema')!r}, want {SCHEMA}")
-    check(isinstance(m.get("release"), str) and m["release"].startswith("v"), "release must be a v* tag")
+    check(
+        isinstance(m.get("release"), str) and RELEASE_RE.fullmatch(m["release"]) is not None,
+        "release must be a YYYY.MM.DD tag (optionally .N and/or -suffix)",
+    )
     if args.release:
         check(m.get("release") == args.release, f"release is {m.get('release')!r}, want {args.release!r}")
     check(
@@ -246,10 +251,10 @@ def main():
     sub = parser.add_subparsers(dest="command", required=True)
 
     g = sub.add_parser("generate", help="write manifest.json for the bundles in --dist")
-    g.add_argument("--release", required=True, help="release tag, e.g. v0.3.0")
+    g.add_argument("--release", required=True, help="release tag, e.g. 2026.11.28")
     g.add_argument("--dist", default=os.path.join(ROOT, "dist"))
     g.add_argument("--output", help="default: <dist>/manifest.json")
-    g.add_argument("--repo", help="default: $GITHUB_REPOSITORY, else ClickHouse/postgres-builds")
+    g.add_argument("--repo", help="default: $GITHUB_REPOSITORY, else ClickHouse/postgres-binaries")
     g.add_argument("--commit", help="default: git rev-parse HEAD, else $GITHUB_SHA")
     g.add_argument("--built-at", help="default: now (UTC)")
     g.set_defaults(func=generate)

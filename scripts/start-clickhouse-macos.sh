@@ -18,7 +18,7 @@ esac
 HTTP_PORT="${CLICKHOUSE_HTTP_PORT:-8123}"
 NATIVE_PORT="${CLICKHOUSE_NATIVE_PORT:-9000}"
 DIR="${CLICKHOUSE_DIR:-$(mktemp -d /tmp/pgb-ch.XXXXXX)}"
-CACHE="${CLICKHOUSE_CACHE:-$HOME/.cache/pg-bundles}"
+CACHE="${CLICKHOUSE_CACHE:-$HOME/.cache/postgres-binaries}"
 mkdir -p "$CACHE" "$DIR/data"
 
 BIN="$CACHE/$ASSET-$CH_TAG"
