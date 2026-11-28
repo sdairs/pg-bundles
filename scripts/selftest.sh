@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Self-test a pg-bundles tarball (see SPEC.md, "Self-test").
+# Self-test a postgres-builds tarball (see README.md).
 #
 #   scripts/selftest.sh dist/pg-18.7-pgch-0.11.1-aarch64-apple-darwin.tar.gz
 #
@@ -289,8 +289,11 @@ if [ "$OS" = Darwin ]; then
     done < <(otool -L "$f" | tail -n +2 | awk '{print $1}')
     while read -r rp; do
       case "$rp" in
-        @loader_path|@loader_path/*|@executable_path/*)
-          res="$(cd "$(dirname "$f")/${rp#@loader_path}" 2>/dev/null && pwd -P)"
+        @loader_path|@loader_path/*)
+          res="$(cd "$(dirname "$f")/${rp#@loader_path}" 2>/dev/null && pwd -P || true)"
+          [ "$res" = "$(cd "$P/lib" && pwd -P)" ] || bad "$rel rpath $rp resolves to $res, not lib/" ;;
+        @executable_path|@executable_path/*)
+          res="$(cd "$P/bin/${rp#@executable_path}" 2>/dev/null && pwd -P || true)"
           [ "$res" = "$(cd "$P/lib" && pwd -P)" ] || bad "$rel rpath $rp resolves to $res, not lib/" ;;
         *) bad "$rel LC_RPATH $rp" ;;
       esac

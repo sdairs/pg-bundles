@@ -5,7 +5,7 @@
 #   PG_MAJOR=17 scripts/build-linux.sh aarch64
 #
 # Builds <arch>-unknown-linux-musl in a pinned Alpine image. The bundle ships
-# its own musl loader and runs on any Linux (glibc or musl), see SPEC.md.
+# its own musl loader and runs on any Linux (glibc or musl), see README.md.
 #
 # The repo is bind-mounted at /work; sources are cached in .build/sources and
 # the build tree in .build/<target>, exactly as for a native build. Output:

@@ -291,6 +291,9 @@ jobs:
           role-to-assume: arn:aws:iam::542516086801:role/external-s3-upload
           aws-region: us-east-1
 
+      # Note: external-s3-upload needs s3:ListBucket scoped to postgres-builds/*
+      # so HeadObject returns 404/Not Found on missing keys instead of 403/Forbidden
+      # (which cannot be distinguished from denied access).
       - name: Upload immutable release archives
         run: |
           for f in dist/pg-*.tar.gz; do
@@ -300,15 +303,20 @@ jobs:
               echo "Keep: s3://${S3_BUCKET}/${key} already exists; using the published copy"
               aws s3 cp "s3://${S3_BUCKET}/${key}" "$f"
               (cd dist && sha256sum "$base" > "${base}.sha256")
-            elif echo "$err" | grep -q "Not Found"; then
+            elif echo "$err" | grep -qE "Not Found|404"; then
               aws s3 cp "$f" "s3://${S3_BUCKET}/${key}" --content-type application/gzip
             else
               echo "::error::head-object failed for ${key}: ${err}"
               exit 1
             fi
             sha_key="${key}.sha256"
-            if ! aws s3api head-object --bucket "$S3_BUCKET" --key "$sha_key" >/dev/null 2>&1; then
+            if err=$(aws s3api head-object --bucket "$S3_BUCKET" --key "$sha_key" 2>&1 >/dev/null); then
+              echo "Keep: s3://${S3_BUCKET}/${sha_key} already exists"
+            elif echo "$err" | grep -qE "Not Found|404"; then
               aws s3 cp "${f}.sha256" "s3://${S3_BUCKET}/${sha_key}" --content-type text/plain
+            else
+              echo "::error::head-object failed for ${sha_key}: ${err}"
+              exit 1
             fi
           done
 
@@ -325,7 +333,7 @@ jobs:
             if err=$(aws s3api head-object --bucket "$S3_BUCKET" --key "$key" 2>&1 >/dev/null); then
               echo "Keep: s3://${S3_BUCKET}/${key} already exists; using the published copy"
               aws s3 cp "s3://${S3_BUCKET}/${key}" "dist/${name}"
-            elif echo "$err" | grep -q "Not Found"; then
+            elif echo "$err" | grep -qE "Not Found|404"; then
               aws s3 cp "dist/${name}" "s3://${S3_BUCKET}/${key}" --content-type "$ctype"
             else
               echo "::error::head-object failed for ${key}: ${err}"
@@ -413,10 +421,23 @@ jobs:
 
       # gh uploads the assets to a draft and publishes it last, so
       # releases/latest never points at a release without its manifest.
+      # Idempotent on re-run: if the release already exists, update its assets
+      # with --clobber rather than failing with already_exists. Prerelease tags
+      # (containing "-") are marked --prerelease so they never become Latest.
       - name: Create GitHub Release
         run: |
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file dist/notes.md \
-            --verify-tag dist/pg-*.tar.gz dist/pg-*.tar.gz.sha256 dist/SHA256SUMS dist/manifest.json
+          assets=(dist/pg-*.tar.gz dist/pg-*.tar.gz.sha256 dist/SHA256SUMS dist/manifest.json)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; uploading assets with --clobber"
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
+          else
+            extra=()
+            if [[ "$TAG" == *-* ]]; then
+              extra+=(--prerelease)
+            fi
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file dist/notes.md \
+              --verify-tag ${extra[@]+"${extra[@]}"} "${assets[@]}"
+          fi
 
   # Moves builds.clickhouse.com/postgres-builds/latest.txt forward only after
   # both S3 archives and the GitHub Release exist, and verifies the CDN serves
@@ -436,20 +457,31 @@ jobs:
       TAG: ${{ github.ref_name }}
     steps:
       - name: Check tag
+        id: tag
         run: |
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-.+ ]]; then
+            echo "::notice::Skipping latest.txt update for prerelease tag ${TAG}"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::latest.txt takes only vX.Y.Z tags, got ${TAG}"
+            echo "::error::latest.txt takes only vX.Y.Z tags (prereleases vX.Y.Z-... are skipped), got ${TAG}"
             exit 1
           fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
 
       - name: Configure AWS credentials
+        if: steps.tag.outputs.skip != 'true'
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: arn:aws:iam::542516086801:role/external-s3-upload
           aws-region: us-east-1
 
       - name: Upload latest.txt
+        if: steps.tag.outputs.skip != 'true'
         run: |
+          # Reading a missing key returns 404/NoSuchKey only when the IAM role
+          # has s3:ListBucket on postgres-builds/*; fail loudly on 403/other errors.
           key="${S3_PREFIX}/latest.txt"
           if err=$(aws s3 cp "s3://${S3_BUCKET}/${key}" current.txt 2>&1 >/dev/null); then
             current=$(tr -d '[:space:]' < current.txt)
@@ -473,6 +505,7 @@ jobs:
       # Clients add a unique query string because builds.clickhouse.com caches
       # every path for days; verify through the same route they use.
       - name: Verify builds.clickhouse.com serves it
+        if: steps.tag.outputs.skip != 'true'
         run: |
           for attempt in 1 2 3 4 5; do
             served=$(curl -fsSL "${BASE_URL}/latest.txt?t=$(date +%s)-${attempt}" | tr -d '[:space:]' || true)
