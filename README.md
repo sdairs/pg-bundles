@@ -1,4 +1,4 @@
-# pg-bundles
+# postgres-builds
 
 Portable, relocatable PostgreSQL builds with
 [pg_clickhouse](https://github.com/ClickHouse/pg_clickhouse) pre-installed, so
@@ -20,7 +20,7 @@ bin/pg_ctl -D /tmp/pgdata -l /tmp/pg.log start
 bin/psql -U postgres -c 'CREATE EXTENSION pg_clickhouse'
 ```
 
-The versions in the examples here (PostgreSQL 17.12 and 18.7, pg_clickhouse
+The versions in the examples here (PostgreSQL 17.12, 18.7 and 19.0, pg_clickhouse
 0.11.1) are the ones pinned when this was written. The current ones are in
 [`scripts/versions.env`](scripts/versions.env) and in each release's
 [`manifest.json`](#release-manifest); [scheduled rebuilds](#scheduled-rebuilds)
@@ -28,8 +28,8 @@ move them forward.
 
 ## Outputs
 
-PostgreSQL **17** and **18** (the latest minor of each), each for four targets
-(Rust-style triples, as used by `chctl`): 8 bundles per release.
+PostgreSQL **17**, **18** and **19** (the latest minor of each), each for four targets
+(Rust-style triples, as used by `chctl`): 12 bundles per release.
 
 | Target | Built in | Runs on |
 | --- | --- | --- |
@@ -73,7 +73,7 @@ pg-18.7-pgch-0.11.1-<target>/
   "extensions": { "pg_clickhouse": "0.11.1" },
   "target": "aarch64-apple-darwin",
   "built_at": "2026-11-16T16:34:11Z",
-  "source": { "repo": "sdairs/pg-bundles", "commit": "…" },
+  "source": { "repo": "ClickHouse/postgres-builds", "commit": "…" },
   "configure": ["--prefix=/pgbundle", "--with-openssl", "--without-icu", "--with-lz4", "--with-zstd", "--with-libedit-preferred", "--disable-rpath"],
   "dependencies": { "openssl": "3.5.9", "curl": "8.23.0", "lz4": "1.11.1", "zstd": "1.5.7" },
   "platform": { "min_macos": "11.0", "openssldir": "/private/etc/ssl" }
@@ -95,7 +95,7 @@ whose hash does not match.
 
 | Component | How it is linked |
 | --- | --- |
-| PostgreSQL (+ contrib), majors 17 and 18 | — |
+| PostgreSQL (+ contrib), majors 17, 18 and 19 | — |
 | pg_clickhouse | `lib/postgresql/pg_clickhouse.{so,dylib}` |
 | OpenSSL (3.5, the current 3.x LTS series) | shared, shipped in `lib/` |
 | lz4 | shared, shipped in `lib/` |
@@ -176,7 +176,7 @@ Rosetta. The deployment target defaults to 11.0 (arm64) and 10.13 (x86_64),
 and everything is compiled with `-Werror=unguarded-availability-new`, so an
 unguarded use of a newer macOS API fails the build.
 
-`PG_MAJOR=17 scripts/build.sh` builds PostgreSQL 17 instead of 18 (versions in
+`PG_MAJOR=18 scripts/build.sh` builds PostgreSQL 18 instead of 19 (versions in
 [`scripts/versions.env`](scripts/versions.env)).
 
 ### Linux
@@ -185,7 +185,7 @@ Needs Docker. The build runs inside the digest-pinned `alpine:3.24.2` image
 (musl 1.2.6, GCC 15):
 
 ```bash
-scripts/build-linux.sh                       # Docker host's arch, PostgreSQL 18
+scripts/build-linux.sh                       # Docker host's arch, PostgreSQL 19
 scripts/build-linux.sh x86_64                # arch: aarch64|x86_64; a foreign arch runs under emulation
 PG_MAJOR=17 scripts/build-linux.sh aarch64
 ```
@@ -204,7 +204,7 @@ and `dist/` are gitignored.
 
 | Variable | Effect |
 | --- | --- |
-| `PG_MAJOR=17\|18` | PostgreSQL major (default 18) |
+| `PG_MAJOR=17\|18\|19` | PostgreSQL major (default 19) |
 | `JOBS=<n>` | parallel make jobs (default: CPU count) |
 | `PGB_CLEAN=1` | wipe `.build/<target>/` first; needed after changing a build recipe |
 | `PGB_KEEP_INCLUDE=1` | keep `include/` and PGXS so more extensions can be built against the bundle |
@@ -387,8 +387,8 @@ away.
 
 [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes to
 `main`, pull requests, `v*` tags and manual dispatch, and is called by the
-[scheduled rebuild](#scheduled-rebuilds). Every job runs for PostgreSQL 17 and
-18:
+[scheduled rebuild](#scheduled-rebuilds). Every job runs for PostgreSQL 17, 18 and
+19:
 
 - `linux` job: `x86_64` on `ubuntu-24.04`, `aarch64` on `ubuntu-24.04-arm`. It
   builds in the Alpine container, then self-tests on the runner (Ubuntu 24.04,
@@ -403,7 +403,7 @@ away.
 - On every job the ClickHouse step is required (`PGB_SELFTEST_CLICKHOUSE=require`),
   and every self-test summary is added to the job summary. Each job uploads
   `bundle-pg<major>-<target>` with the tarball, `.sha256` and `.selftest.json`.
-- `manifest` job (every run): downloads the 8 artifacts, generates
+- `manifest` job (every run): downloads the 12 artifacts, generates
   `manifest.json` and validates it: every PostgreSQL major × target present
   with the pinned versions, built from this commit, sha256 and size equal to
   the file and its `.sha256`. A pull request therefore checks the manifest a
@@ -424,12 +424,19 @@ git tag v0.3.0   # any tag starting with v
 git push origin v0.3.0
 ```
 
-The repo is public, so release assets download without authentication:
+Published releases are hosted on `builds.clickhouse.com` (and mirrored as GitHub
+Release assets) with no authentication required:
 
 ```
-https://github.com/sdairs/pg-bundles/releases/latest/download/manifest.json
-https://github.com/sdairs/pg-bundles/releases/download/<tag>/<file>
+https://builds.clickhouse.com/postgres-builds/latest.txt
+https://builds.clickhouse.com/postgres-builds/<tag>/manifest.json
+https://builds.clickhouse.com/postgres-builds/<tag>/<file>
 ```
+
+Each `<tag>/` directory is immutable (so CDN caching never serves stale hashes
+when a dependency-only bump rebuilds a bundle with the same filename);
+`latest.txt` is uploaded last with `Cache-Control: no-cache` and moves only
+forward.
 
 ### Release manifest
 
@@ -441,7 +448,7 @@ request (no GitHub API) to find its bundle:
   "schema": 1,
   "release": "v0.3.0",
   "built_at": "2026-11-16T00:00:00Z",
-  "source": { "repo": "sdairs/pg-bundles", "commit": "<sha>" },
+  "source": { "repo": "ClickHouse/postgres-builds", "commit": "<sha>" },
   "bundles": [
     {
       "postgres_version": "18.7",
@@ -484,7 +491,7 @@ requested major. Download `file` from next to the manifest and check `sha256`.
 
 ```bash
 shasum -a 256 -c pg-18.7-pgch-0.11.1-aarch64-apple-darwin.tar.gz.sha256
-gh attestation verify pg-18.7-pgch-0.11.1-aarch64-apple-darwin.tar.gz -R sdairs/pg-bundles
+gh attestation verify pg-18.7-pgch-0.11.1-aarch64-apple-darwin.tar.gz -R ClickHouse/postgres-builds
 ```
 
 The release job signs a [build provenance
@@ -493,39 +500,29 @@ attestation](https://docs.github.com/en/actions/security-for-github-actions/usin
 release does: it proves the file was built by this repository's workflow from
 the recorded commit. Releases up to v0.2.0 have none.
 
-### Scheduled rebuilds
+### Scheduled update PRs
 
 [`.github/workflows/update.yml`](.github/workflows/update.yml) runs every
-Monday (and on manual dispatch) and releases new upstream versions without a
-human:
+Monday (and on manual dispatch) and opens a pull request when newer upstream
+versions are available:
 
 1. `scripts/check-updates.py --write` looks for newer releases and updates
-   `scripts/versions.env` (version and sha256). Nothing newer: the run ends.
-2. The bump is committed and pushed to a temporary branch
-   `auto-update/<run id>`.
-3. `build.yml` is called (`workflow_call`) for exactly that commit: all 8
-   bundles are built and pass every self-test, and the manifest is validated.
-4. Only then the `release` job fast-forwards `main` to the commit, and
-   creates the next tag (patch + 1 of the highest `vX.Y.Z` tag) and the
-   release at that commit. The temporary branch is deleted either way.
-
-Refs written with the default `GITHUB_TOKEN` do not trigger other workflows,
-so the design does not depend on "open a pull request and let CI run": the
-scheduled run builds, tests and releases in one workflow run, and the bundles
-that were tested are the files that are released. If any self-test fails,
-`main` is untouched and nothing is tagged; the next run tries again (or use
-"Re-run failed jobs": the commit stays fetchable after its temporary branch
-is deleted). If
-`main` moved while the build ran, the fast-forward fails and nothing is
-released. The workflow token must be allowed to push to `main`: a branch
-rule that requires pull requests would block the fast-forward.
+   `scripts/versions.env` (version, commit and sha256). Nothing newer: the run ends.
+2. The bump is committed to the rolling branch `auto-update/versions` and a
+   pull request against `main` is opened (or updated).
+3. `build.yml` is called (`workflow_call`) for that exact commit so all 12
+   bundles are built and self-tested and `manifest.json` is validated.
+4. A maintainer reviews the `scripts/versions.env` diff, merges the PR, and
+   pushes the next `vX.Y.Z` tag — which triggers `build.yml` to upload to
+   `builds.clickhouse.com`, sign build provenance attestations, create the
+   GitHub release and advance `latest.txt`.
 
 What `scripts/check-updates.py` tracks:
 
 | Source | Newer means | Version from | Hash checked against |
 | --- | --- | --- | --- |
 | PostgreSQL | latest minor of each major in `PG_MAJORS` | ftp.postgresql.org listing | upstream `.sha256` |
-| pg_clickhouse | latest stable release | PGXN | sha1 in PGXN `META.json` |
+| pg_clickhouse | latest stable GitHub release | `ClickHouse/pg_clickhouse` | pinned commit + submodule SHAs (`ClickHouse/pg-clickhouse-c`, `ClickHouse/clickhouse-c`) |
 | OpenSSL | latest patch of the pinned series (3.5.x) | GitHub releases | `.sha256` release asset |
 | curl, zlib | latest release, same major | GitHub releases | sha256 digest GitHub records for the asset |
 | lz4, zstd | latest release, same major | GitHub releases | `.sha256` release asset |
@@ -556,16 +553,16 @@ hand (`git tag vX.Y.Z && git push origin vX.Y.Z`); the tag build releases it.
 GitHub disables scheduled workflows in a repository with no activity for 60
 days; re-enable it from the Actions tab if that happens.
 
-### Moving the repository
+### Publishing to `builds.clickhouse.com`
 
-The repo is meant to move to the ClickHouse organisation and publish to
-`builds.clickhouse.com`. Nothing in a bundle, the manifest or the workflows
-depends on the current location: workflows use `$GITHUB_REPOSITORY`, and
-`manifest.json` uses relative file names. What changes is the URL the client
-fetches `manifest.json` from, the URLs in this README, and the
-`sdairs/pg-bundles` fallback that `build.sh`, `build-linux.sh` and
-`manifest.py` use for builds outside GitHub Actions. Publishing to another
-host is one more upload step in the `release` job, of the same files.
+`build.yml` includes `upload-builds` and `publish-latest` jobs gated on
+`github.repository == 'ClickHouse/postgres-builds'`. They assume the
+`arn:aws:iam::542516086801:role/external-s3-upload` OIDC role (configured in
+`ClickHouse/clickhouse-private` `tests/ci/terraform/external_s3_upload.tf`) to
+publish immutable releases under `s3://clickhouse-builds/postgres-builds/<tag>/`
+and advance `s3://clickhouse-builds/postgres-builds/latest.txt`. On personal
+forks or before the org move, those two jobs are skipped cleanly and tagged
+builds still publish GitHub releases with build provenance attestations.
 
 ## Known limitations
 

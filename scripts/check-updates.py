@@ -9,8 +9,10 @@ What is tracked, and where the new version and its hash come from:
   PostgreSQL     latest minor of each major in PG_MAJORS: the directory
                  listing of ftp.postgresql.org/pub/source; sha256 from the
                  .sha256 file next to the tarball
-  pg_clickhouse  latest stable release on PGXN (api.pgxn.org); sha1 from the
-                 distribution's META.json
+  pg_clickhouse  latest stable GitHub release of ClickHouse/pg_clickhouse;
+                 pinned directly to the tag's commit SHA and the exact
+                 submodule commits in ClickHouse/pg-clickhouse-c and
+                 ClickHouse/clickhouse-c (no PGXN)
   OpenSSL        latest patch release of the pinned <major>.<minor> series
                  (GitHub releases of openssl/openssl); sha256 from the
                  .sha256 release asset
@@ -22,9 +24,10 @@ What is tracked, and where the new version and its hash come from:
                  (kernel.org directory listing); sha256 from sha256sums.asc
 
 Every new tarball is downloaded from the URL the build will use and its
-sha256 is computed here; the update is refused unless that agrees with the
-upstream-published hash. A release with a different major version (or, for
-OpenSSL and util-linux, a different series) is reported but never applied.
+sha256 is computed here; for third-party tarballs the update is refused unless
+that agrees with the upstream-published hash. A release with a different major
+version (or, for OpenSSL and util-linux, a different series) is reported but
+never applied.
 
 Not tracked (bump by hand): libedit and ncurses (no machine-readable release
 list or published hash), musl and the build/test container images (pinned by
@@ -56,7 +59,7 @@ def vtuple(version):
 
 
 def http(url, binary=False):
-    headers = {"User-Agent": "pg-bundles-check-updates"}
+    headers = {"User-Agent": "postgres-builds-check-updates"}
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if token and url.startswith("https://api.github.com/"):
         headers["Authorization"] = f"Bearer {token}"
@@ -74,10 +77,10 @@ def http(url, binary=False):
     raise RuntimeError(f"GET {url}: {last}")
 
 
-def download_hashes(url):
-    """Download url (in memory, nothing is kept); return its (sha256, sha1)."""
+def download_sha256(url):
+    """Download url (in memory, nothing is kept); return its sha256 hex."""
     data = http(url, binary=True)
-    return hashlib.sha256(data).hexdigest(), hashlib.sha1(data).hexdigest()
+    return hashlib.sha256(data).hexdigest()
 
 
 # ------------------------------------------------------------ versions.env ----
@@ -126,6 +129,27 @@ def github_candidates(repo, tag_re):
     return out
 
 
+def github_tag_commit(repo, tag):
+    """Resolve a git tag on GitHub to its 40-hex commit SHA (peeling annotated tags)."""
+    ref = json.loads(http(f"https://api.github.com/repos/{repo}/git/ref/tags/{tag}"))
+    obj = ref["object"]
+    while obj.get("type") == "tag":
+        tag_obj = json.loads(http(f"https://api.github.com/repos/{repo}/git/tags/{obj['sha']}"))
+        obj = tag_obj["object"]
+    if obj.get("type") != "commit" or not re.fullmatch(r"[0-9a-f]{40}", obj.get("sha", "")):
+        raise RuntimeError(f"{repo} tag {tag} resolved to unexpected object: {obj}")
+    return obj["sha"]
+
+
+def github_submodule_commit(repo, path, ref):
+    """Read a git submodule pin (40-hex commit SHA) from repo at ref."""
+    entry = json.loads(http(f"https://api.github.com/repos/{repo}/contents/{path}?ref={ref}"))
+    sha = entry.get("sha", "")
+    if not entry.get("submodule_git_url") or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise RuntimeError(f"{repo}@{ref}:{path} is not a git submodule entry")
+    return sha
+
+
 def asset(release, name):
     for a in release.get("assets", []):
         if a["name"] == name:
@@ -149,9 +173,10 @@ def asset_sha256_file(release, name):
 
 
 # --------------------------------------------------------------- checkers ----
-# Each returns None (up to date) or a dict: name, label, old, new, sha256
-# (published or computed upstream hash), plus "verify" telling how the
-# downloaded file must match: ("sha256", hex) or ("sha1", hex).
+# Each returns (None, note) or (update_dict, note).
+# An update_dict either carries {"url", "verify": ("sha256", hex)} for the
+# standard single-tarball flow, or {"writes": {KEY: value, ...}, "detail": str}
+# when multiple pinned archives are updated together (pg_clickhouse).
 def pick(current, candidates, same):
     """Newest candidate version within the series `same` selects; notes newer ones outside it."""
     cur = vtuple(current)
@@ -182,14 +207,34 @@ def check_postgres(v, major):
 
 def check_pg_clickhouse(v):
     current = v.get("PGCH_VERSION")
-    dist = json.loads(http("https://api.pgxn.org/dist/pg_clickhouse.json"))
-    stable = [r["version"] for r in dist["releases"].get("stable", []) if re.fullmatch(r"\d+(\.\d+)+", r["version"])]
-    new = max(stable, key=vtuple)
+    candidates = github_candidates("ClickHouse/pg_clickhouse", r"v(\d+)\.(\d+)\.(\d+)")
+    if not candidates:
+        raise RuntimeError("no vX.Y.Z releases found in ClickHouse/pg_clickhouse")
+    new, rel = max(candidates, key=lambda c: vtuple(c[0]))
     if vtuple(new) <= vtuple(current):
         return None, None
-    meta = json.loads(http(f"https://api.pgxn.org/dist/pg_clickhouse/{new}/META.json"))
-    return {"name": "PGCH", "label": "pg_clickhouse", "old": current, "new": new,
-            "url": v.url("PGCH", new), "verify": ("sha1", meta["sha1"])}, None
+    pgch_commit = github_tag_commit("ClickHouse/pg_clickhouse", rel["tag_name"])
+    pgch_c_commit = github_submodule_commit("ClickHouse/pg_clickhouse", "vendor/pg-clickhouse-c", pgch_commit)
+    ch_c_commit = github_submodule_commit("ClickHouse/pg-clickhouse-c", "clickhouse-c", pgch_c_commit)
+    pgch_sha = download_sha256(f"https://github.com/ClickHouse/pg_clickhouse/archive/{pgch_commit}.tar.gz")
+    pgch_c_sha = download_sha256(f"https://github.com/ClickHouse/pg-clickhouse-c/archive/{pgch_c_commit}.tar.gz")
+    ch_c_sha = download_sha256(f"https://github.com/ClickHouse/clickhouse-c/archive/{ch_c_commit}.tar.gz")
+    return {
+        "name": "PGCH",
+        "label": "pg_clickhouse",
+        "old": current,
+        "new": new,
+        "writes": {
+            "PGCH_VERSION": new,
+            "PGCH_COMMIT": pgch_commit,
+            "PGCH_SHA256": pgch_sha,
+            "PGCH_C_COMMIT": pgch_c_commit,
+            "PGCH_C_SHA256": pgch_c_sha,
+            "CH_C_COMMIT": ch_c_commit,
+            "CH_C_SHA256": ch_c_sha,
+        },
+        "detail": f"commit {pgch_commit[:12]}, pg-clickhouse-c {pgch_c_commit[:12]}, clickhouse-c {ch_c_commit[:12]}",
+    }, None
 
 
 def check_github(v, name, label, repo, tag_re, file_fmt, hash_source, series_len):
@@ -266,19 +311,25 @@ def main():
         if not update:
             log(f"current   {label}")
             continue
+        if "writes" in update:
+            log(f"UPDATE    {update['label']}: {update['old']} -> {update['new']} ({update['detail']})")
+            updates.append(update)
+            continue
         try:
-            sha256, sha1 = download_hashes(update["url"])
+            sha256 = download_sha256(update["url"])
         except Exception as e:
             log(f"FAILED    {label}: {e}")
             failed.append(label)
             continue
         kind, want = update["verify"]
-        got = sha256 if kind == "sha256" else sha1
-        if got != want.lower():
-            log(f"FAILED    {label} {update['new']}: {kind} of {update['url']} is {got}, upstream publishes {want}")
+        if sha256 != want.lower():
+            log(f"FAILED    {label} {update['new']}: {kind} of {update['url']} is {sha256}, upstream publishes {want}")
             failed.append(label)
             continue
-        update["sha256"] = sha256
+        update["writes"] = {
+            f"{update['name']}_VERSION": update["new"],
+            f"{update['name']}_SHA256": sha256,
+        }
         log(f"UPDATE    {update['label']}: {update['old']} -> {update['new']} (sha256 {sha256}, {kind} matches upstream)")
         updates.append(update)
 
@@ -289,8 +340,8 @@ def main():
     lines = [f"{u['label']} {u['old']} -> {u['new']}" for u in updates]
     if args.write and updates:
         for u in updates:
-            v.set(f"{u['name']}_VERSION", u["new"])
-            v.set(f"{u['name']}_SHA256", u["sha256"])
+            for key, val in u["writes"].items():
+                v.set(key, val)
         v.save()
         log(f"updated {args.versions}")
     elif updates:
