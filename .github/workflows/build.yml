@@ -1,8 +1,10 @@
 name: build
 
 # Builds and self-tests every bundle. Runs for pushes to main, pull requests
-# and manual dispatch (build + test only), for v* tags (build, test, release),
-# and as a reusable workflow called by update.yml (scheduled rebuilds).
+# and manual dispatch (build + test + manifest validation), as a reusable
+# workflow called by update.yml (testing version-bump PRs), and for v* tags
+# (build, test, upload to builds.clickhouse.com on ClickHouse/postgres-builds,
+# provenance attestation, GitHub release and latest.txt).
 on:
   push:
     branches: [main]
@@ -13,20 +15,6 @@ on:
     inputs:
       ref:
         description: Commit to build instead of the triggering ref.
-        type: string
-        default: ""
-      release_tag:
-        description: Release tag recorded in manifest.json (and created when publish is true).
-        type: string
-        default: ""
-      publish:
-        description: >-
-          After every self-test passed: fast-forward release_branch to ref,
-          then create the release_tag tag and GitHub release at ref.
-        type: boolean
-        default: false
-      release_branch:
-        description: Branch fast-forwarded to ref before the release is created.
         type: string
         default: ""
 
@@ -44,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["17", "18"]
+        pg: ["17", "18", "19"]
         arch: [x86_64, aarch64]
         include:
           - arch: x86_64
@@ -60,7 +48,7 @@ jobs:
       # musl (Alpine) and old and current glibc.
       DISTROS: >-
         alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
-        centos:7@sha256:be65f488b7764ad3638f236b7b515b3678369a5124c47b8d32916d6487418ea4
+        centos:7@sha256:be65f488b7764ad3638f236b7b515b3678369a5124c47b8d32916d6487418ea
         debian:10@sha256:58ce6f1271ae1c8a2006ff7d3e54e9874d839f573d8009c20154ad0f2fb0a225
       CLICKHOUSE_HOST: 127.0.0.1
       CLICKHOUSE_HTTP_PORT: "8123"
@@ -134,7 +122,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ["17", "18"]
+        pg: ["17", "18", "19"]
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
         include:
           - target: aarch64-apple-darwin
@@ -205,7 +193,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       # A real tag for a release; a placeholder otherwise.
-      RELEASE: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || 'v0.0.0-dev' }}
+      RELEASE: ${{ (github.ref_type == 'tag' && github.ref_name) || 'v0.0.0-dev' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -233,7 +221,7 @@ jobs:
         run: |
           . scripts/versions.env
           {
-            echo "PostgreSQL $(jq -r '[.bundles[].postgres_version] | unique | join(" and ")' dist/manifest.json) with pg_clickhouse ${PGCH_VERSION}, built from $(jq -r .source.commit dist/manifest.json)."
+            echo "PostgreSQL $(jq -r '[.bundles[].postgres_version] | unique | join(", ")' dist/manifest.json) with pg_clickhouse ${PGCH_VERSION}, built from $(jq -r .source.commit dist/manifest.json)."
             echo
             echo "OpenSSL ${OPENSSL_VERSION}, curl ${CURL_VERSION}, lz4 ${LZ4_VERSION}, zstd ${ZSTD_VERSION}."
             echo "\`*-unknown-linux-musl\` bundles carry their own musl ${MUSL_VERSION} loader and run on any Linux, glibc or musl (Alpine)."
@@ -259,25 +247,31 @@ jobs:
             dist/notes.md
           if-no-files-found: error
 
-  release:
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
+  # Upload immutable release files to builds.clickhouse.com under
+  # s3://clickhouse-builds/postgres-builds/<tag>/ before creating the GitHub
+  # Release and before moving latest.txt. Runs only in ClickHouse/postgres-builds
+  # once the external-s3-upload IAM role trusts this repo and prefix
+  # (ClickHouse/clickhouse-private tests/ci/terraform/external_s3_upload.tf).
+  #
+  # Published archives are immutable and CDN-cached for days, so a re-run keeps
+  # any object already in S3 and regenerates manifest.json, SHA256SUMS and the
+  # provenance attestation from the exact bytes builds.clickhouse.com serves.
+  upload-builds:
+    name: Upload to builds.clickhouse.com
     needs: [manifest]
     runs-on: ubuntu-24.04
-    # contents: write creates the release (and, for a scheduled rebuild, moves
-    # the branch and creates the tag). id-token and attestations sign the
-    # build provenance attestation.
+    if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'ClickHouse/postgres-builds'
     permissions:
-      contents: write
       id-token: write
+      contents: read
       attestations: write
     env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: ${{ inputs.release_tag || github.ref_name }}
-      RELEASE_BRANCH: ${{ inputs.release_branch }}
+      S3_BUCKET: clickhouse-builds
+      S3_PREFIX: postgres-builds
+      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -291,37 +285,205 @@ jobs:
           name: release-manifest
           path: dist
 
-      # The files about to be published are the ones the manifest job checked.
-      - name: Validate manifest.json again
-        run: |
-          scripts/manifest.py validate --dist dist --release "$TAG" --check-source
-          cat dist/*.tar.gz.sha256 > SHA256SUMS
-          cat SHA256SUMS
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::542516086801:role/external-s3-upload
+          aws-region: us-east-1
 
-      # Verifiable with `gh attestation verify <bundle>.tar.gz -R <repo>`.
+      - name: Upload immutable release archives
+        run: |
+          for f in dist/pg-*.tar.gz; do
+            base=$(basename "$f")
+            key="${S3_PREFIX}/${TAG}/${base}"
+            if err=$(aws s3api head-object --bucket "$S3_BUCKET" --key "$key" 2>&1 >/dev/null); then
+              echo "Keep: s3://${S3_BUCKET}/${key} already exists; using the published copy"
+              aws s3 cp "s3://${S3_BUCKET}/${key}" "$f"
+              (cd dist && sha256sum "$base" > "${base}.sha256")
+            elif echo "$err" | grep -q "Not Found"; then
+              aws s3 cp "$f" "s3://${S3_BUCKET}/${key}" --content-type application/gzip
+            else
+              echo "::error::head-object failed for ${key}: ${err}"
+              exit 1
+            fi
+            sha_key="${key}.sha256"
+            if ! aws s3api head-object --bucket "$S3_BUCKET" --key "$sha_key" >/dev/null 2>&1; then
+              aws s3 cp "${f}.sha256" "s3://${S3_BUCKET}/${sha_key}" --content-type text/plain
+            fi
+          done
+
+      - name: Finalize manifest.json and SHA256SUMS
+        run: |
+          scripts/manifest.py generate --release "$TAG" --dist dist --commit "$(git rev-parse HEAD)"
+          scripts/manifest.py validate --dist dist --release "$TAG" --check-source
+          (cd dist && sha256sum pg-*.tar.gz > SHA256SUMS)
+          cat dist/SHA256SUMS
+          for pair in "manifest.json:application/json" "SHA256SUMS:text/plain"; do
+            name="${pair%%:*}"
+            ctype="${pair#*:}"
+            key="${S3_PREFIX}/${TAG}/${name}"
+            if err=$(aws s3api head-object --bucket "$S3_BUCKET" --key "$key" 2>&1 >/dev/null); then
+              echo "Keep: s3://${S3_BUCKET}/${key} already exists; using the published copy"
+              aws s3 cp "s3://${S3_BUCKET}/${key}" "dist/${name}"
+            elif echo "$err" | grep -q "Not Found"; then
+              aws s3 cp "dist/${name}" "s3://${S3_BUCKET}/${key}" --content-type "$ctype"
+            else
+              echo "::error::head-object failed for ${key}: ${err}"
+              exit 1
+            fi
+          done
+
+      # Verifiable with `gh attestation verify <bundle>.tar.gz -R ClickHouse/postgres-builds`.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-checksums: SHA256SUMS
+          subject-checksums: dist/SHA256SUMS
 
-      # Scheduled rebuild: the commit that was built is not on the branch yet.
-      # Fast-forward only: if the branch moved meanwhile this fails, and
-      # nothing is tagged or released.
-      - name: Fast-forward ${{ inputs.release_branch }} to the built commit
-        if: inputs.publish && inputs.release_branch != ''
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: |
+            dist/pg-*.tar.gz
+            dist/pg-*.tar.gz.sha256
+            dist/SHA256SUMS
+            dist/manifest.json
+            dist/notes.md
+          if-no-files-found: error
+          overwrite: true
+
+  # Creates the GitHub Release (using the exact assets uploaded to S3 when
+  # upload-builds ran, or directly from the build artifacts on personal forks).
+  release:
+    name: Create Release
+    needs: [manifest, upload-builds]
+    if: >-
+      always() && startsWith(github.ref, 'refs/tags/v') &&
+      needs.manifest.result == 'success' &&
+      (needs.upload-builds.result == 'success' || needs.upload-builds.result == 'skipped')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download synced release assets (from upload-builds)
+        if: needs.upload-builds.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: dist
+
+      - name: Download bundle artifacts (when upload-builds skipped)
+        if: needs.upload-builds.result == 'skipped'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: bundle-*
+          path: dist
+          merge-multiple: true
+
+      - name: Download manifest artifact (when upload-builds skipped)
+        if: needs.upload-builds.result == 'skipped'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-manifest
+          path: dist
+
+      - name: Validate manifest.json and SHA256SUMS
         run: |
-          sha=$(git rev-parse HEAD)
-          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/heads/${RELEASE_BRANCH}" \
-            -f sha="$sha" -F force=false --jq .object.sha
+          scripts/manifest.py validate --dist dist --release "$TAG" --check-source
+          if [ ! -f dist/SHA256SUMS ]; then
+            (cd dist && sha256sum pg-*.tar.gz > SHA256SUMS)
+          fi
+          (cd dist && sha256sum -c SHA256SUMS)
+
+      # When upload-builds was skipped (e.g. personal repo), attest here so
+      # GitHub releases always have build provenance.
+      - name: Attest build provenance
+        if: needs.upload-builds.result == 'skipped'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
 
       # gh uploads the assets to a draft and publishes it last, so
       # releases/latest never points at a release without its manifest.
-      - name: Create release
+      - name: Create GitHub Release
         run: |
-          if [ "${GITHUB_REF_TYPE}" = tag ]; then
-            where=(--verify-tag)
-          else
-            where=(--target "$(git rev-parse HEAD)")
-          fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file dist/notes.md \
-            "${where[@]}" dist/*.tar.gz dist/*.tar.gz.sha256 dist/manifest.json
+            --verify-tag dist/pg-*.tar.gz dist/pg-*.tar.gz.sha256 dist/SHA256SUMS dist/manifest.json
+
+  # Moves builds.clickhouse.com/postgres-builds/latest.txt forward only after
+  # both S3 archives and the GitHub Release exist, and verifies the CDN serves
+  # both latest.txt and <tag>/manifest.json.
+  publish-latest:
+    name: Publish latest.txt
+    needs: [upload-builds, release]
+    runs-on: ubuntu-24.04
+    if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'ClickHouse/postgres-builds'
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      S3_BUCKET: clickhouse-builds
+      S3_PREFIX: postgres-builds
+      BASE_URL: https://builds.clickhouse.com/postgres-builds
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Check tag
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::latest.txt takes only vX.Y.Z tags, got ${TAG}"
+            exit 1
+          fi
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::542516086801:role/external-s3-upload
+          aws-region: us-east-1
+
+      - name: Upload latest.txt
+        run: |
+          key="${S3_PREFIX}/latest.txt"
+          if err=$(aws s3 cp "s3://${S3_BUCKET}/${key}" current.txt 2>&1 >/dev/null); then
+            current=$(tr -d '[:space:]' < current.txt)
+          elif echo "$err" | grep -qE "Not Found|NoSuchKey|404"; then
+            current=""
+          else
+            echo "::error::reading s3://${S3_BUCKET}/${key} failed: ${err}"
+            exit 1
+          fi
+          echo "Current latest.txt: ${current:-<none>}"
+          if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "${current#v}" "${TAG#v}" | sort -V | tail -n1)" != "${TAG#v}" ]; then
+            echo "::notice::latest.txt already points at newer ${current}; leaving it"
+            echo "EXPECTED=${current}" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          printf '%s\n' "$TAG" > latest.txt
+          aws s3 cp latest.txt "s3://${S3_BUCKET}/${key}" \
+            --content-type text/plain --cache-control no-cache
+          echo "EXPECTED=${TAG}" >> "$GITHUB_ENV"
+
+      # Clients add a unique query string because builds.clickhouse.com caches
+      # every path for days; verify through the same route they use.
+      - name: Verify builds.clickhouse.com serves it
+        run: |
+          for attempt in 1 2 3 4 5; do
+            served=$(curl -fsSL "${BASE_URL}/latest.txt?t=$(date +%s)-${attempt}" | tr -d '[:space:]' || true)
+            if [ "$served" = "$EXPECTED" ]; then
+              echo "builds.clickhouse.com serves latest.txt -> ${served}"
+              curl -fsSL "${BASE_URL}/${EXPECTED}/manifest.json" | jq -e --arg r "$EXPECTED" '.release == $r' >/dev/null
+              echo "builds.clickhouse.com serves ${EXPECTED}/manifest.json"
+              exit 0
+            fi
+            echo "Attempt ${attempt}: served '${served}', expected '${EXPECTED}'"
+            sleep 10
+          done
+          echo "::error::${BASE_URL}/latest.txt does not serve ${EXPECTED}"
+          exit 1

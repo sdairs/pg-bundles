@@ -35,7 +35,7 @@
 static void die(const char *what, const char *arg)
 {
 	int e = errno;
-	fprintf(stderr, "pg-bundles launcher: %s %s: %s\n", what, arg ? arg : "", strerror(e));
+	fprintf(stderr, "postgres-builds launcher: %s %s: %s\n", what, arg ? arg : "", strerror(e));
 	exit(127);
 }
 

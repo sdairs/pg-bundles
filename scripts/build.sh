@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # Build a relocatable PostgreSQL + pg_clickhouse bundle for the host platform.
 #
-#   scripts/build.sh                 # PostgreSQL 18 for the host, write dist/<name>.tar.gz(+.sha256)
-#   PG_MAJOR=17 scripts/build.sh     # PostgreSQL 17
+#   scripts/build.sh                 # PostgreSQL 19 for the host, write dist/<name>.tar.gz(+.sha256)
+#   PG_MAJOR=18 scripts/build.sh     # PostgreSQL 18 (or 17)
 #
 # Environment:
-#   PG_MAJOR=<17|18>   PostgreSQL major to build (default 18; versions in versions.env)
+#   PG_MAJOR=<17|18|19> PostgreSQL major to build (default 19; versions in versions.env)
 #   JOBS=<n>           parallel make jobs (default: CPU count)
 #   PGB_CLEAN=1        wipe the per-target build tree first (sources cache is kept)
 #   PGB_KEEP_INCLUDE=1 keep include/ and lib/postgresql/pgxs (headers for building
 #                      more extensions against the bundle); dropped by default
 #   PGB_COMMIT=<sha>   commit recorded in BUNDLE.json (default: git rev-parse HEAD)
 #   PGB_DIRTY=1        with PGB_COMMIT: mark the commit as having local changes
-#   PGB_REPO=<o/r>     repo recorded in BUNDLE.json (default: $GITHUB_REPOSITORY or sdairs/pg-bundles)
+#   PGB_REPO=<o/r>     repo recorded in BUNDLE.json (default: $GITHUB_REPOSITORY or ClickHouse/postgres-builds)
 #
 # Linux bundles are *-unknown-linux-musl and must be built on a musl host
 # (/lib/ld-musl-<arch>.so.1 exists): use scripts/build-linux.sh, which runs
@@ -301,11 +301,18 @@ config_log_tail() { [ -f "$1/config.log" ] && tail -60 "$1/config.log" >&2 || tr
 
 # --------------------------------------------------------- pg_clickhouse ----
 build_pg_clickhouse() {
-  local s="pg_clickhouse-$PGCH_VERSION"; pg_done_p "$s" && return
-  log "building $s for PostgreSQL $PG_VERSION"
-  local d; d="$(unpack "$PGCH_URL" "$PGCH_SHA256" "$s" "$PB/src")"
-  # The release zip ships the vendored submodules but no .gitmodules; give the
-  # Makefile's submodule rule an old prerequisite so it never runs git.
+  local s="pg_clickhouse-$PGCH_VERSION-${PGCH_COMMIT:0:8}"; pg_done_p "$s" && return
+  log "building pg_clickhouse-$PGCH_VERSION (${PGCH_COMMIT:0:12}) for PostgreSQL $PG_VERSION"
+  local d pgch_c ch_c
+  d="$(unpack "$PGCH_URL" "$PGCH_SHA256" "pg_clickhouse-$PGCH_VERSION" "$PB/src")"
+  pgch_c="$(unpack "$PGCH_C_URL" "$PGCH_C_SHA256" "pg-clickhouse-c-$PGCH_C_COMMIT" "$PB/src")"
+  ch_c="$(unpack "$CH_C_URL" "$CH_C_SHA256" "clickhouse-c-$CH_C_COMMIT" "$PB/src")"
+  rm -rf "$d/vendor/pg-clickhouse-c"
+  cp -a "$pgch_c" "$d/vendor/pg-clickhouse-c"
+  rm -rf "$d/vendor/pg-clickhouse-c/clickhouse-c"
+  cp -a "$ch_c" "$d/vendor/pg-clickhouse-c/clickhouse-c"
+  # Submodules are already unpacked from pinned ClickHouse GitHub archives;
+  # give .gitmodules an old timestamp so the Makefile never runs git.
   touch -t 200001010000 "$d/.gitmodules"
   # pg_clickhouse links `$(CURL_CONFIG) --libs`; with a static libcurl that must
   # be the static link line (curl + OpenSSL + system libs, in that order).
@@ -318,15 +325,16 @@ case "\$1" in
 esac
 EOF
   chmod +x "$cc"
-  local mk=(PG_CONFIG="$STAGE/bin/pg_config" CURL_CONFIG="$cc")
+  local mk=(PG_CONFIG="$STAGE/bin/pg_config" CURL_CONFIG="$cc" REVISION="${PGCH_COMMIT:0:12}")
   if [ "$LIBC" = musl ]; then
-    # Alpine's GCC 15 defaults to C23, where clickhouse-c uses unreachable()
-    # from <stddef.h>, which musl's header does not define yet: build as C17.
-    # pg_clickhouse also uses -Werror -Wclobbered, and GCC 15 reports
-    # "might be clobbered" warnings GCC 10 and clang do not; CFLAGS_SL comes
-    # after the extension's -Werror on the compile line, so keep that one a
-    # warning there.
-    mk+=(COPT=-std=gnu17 CFLAGS_SL="-fPIC -Wno-error=clobbered")
+    # Alpine's GCC 15 defaults to C23, which PostgreSQL 19 headers rely on
+    # (typeof_unqual). clickhouse-c uses C23 unreachable() from <stddef.h>,
+    # which musl's header does not define yet, so map it to GCC's builtin
+    # instead of downgrading to C17. pg_clickhouse also uses -Werror
+    # -Wclobbered, and GCC 15 reports "might be clobbered" warnings GCC 10 and
+    # clang do not; CFLAGS_SL comes after the extension's -Werror on the
+    # compile line, so keep that one a warning there.
+    mk+=(COPT="-Dunreachable=__builtin_unreachable" CFLAGS_SL="-fPIC -Wno-error=clobbered")
   fi
   (cd "$d" && make -j"$JOBS" "${mk[@]}" >"$PB/pgch-make.log" 2>&1 && make "${mk[@]}" install >>"$PB/pgch-make.log" 2>&1) \
     || { tail -60 "$PB/pgch-make.log"; exit 1; }
@@ -457,6 +465,8 @@ package() {
   local lic="$PKG/share/licenses"; mkdir -p "$lic"
   cp "$PB/src/postgresql-$PG_VERSION"/*/COPYRIGHT "$lic/postgresql.txt"
   cp "$PB/src/pg_clickhouse-$PGCH_VERSION"/*/LICENSE.md "$lic/pg_clickhouse.md"
+  cp "$PB/src/pg-clickhouse-c-$PGCH_C_COMMIT"/*/LICENSE "$lic/pg-clickhouse-c.txt"
+  cp "$PB/src/clickhouse-c-$CH_C_COMMIT"/*/LICENSE "$lic/clickhouse-c.txt"
   cp "$B/src/openssl-$OPENSSL_VERSION"/*/LICENSE.txt "$lic/openssl.txt"
   cp "$B/src/curl-$CURL_VERSION"/*/COPYING "$lic/curl.txt"
   cp "$B/src/lz4-$LZ4_VERSION"/*/lib/LICENSE "$lic/lz4.txt"
@@ -489,7 +499,7 @@ package() {
   elif [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
     dirty=", \"dirty\": true"
   fi
-  repo="${PGB_REPO:-${GITHUB_REPOSITORY:-sdairs/pg-bundles}}"
+  repo="${PGB_REPO:-${GITHUB_REPOSITORY:-ClickHouse/postgres-builds}}"
   deps_json="\"openssl\": \"$OPENSSL_VERSION\", \"curl\": \"$CURL_VERSION\", \"lz4\": \"$LZ4_VERSION\", \"zstd\": \"$ZSTD_VERSION\""
   local platform_json
   if [ "$LIBC" = musl ]; then
