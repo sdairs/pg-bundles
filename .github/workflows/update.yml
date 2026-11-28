@@ -108,6 +108,12 @@ jobs:
     name: Build and self-test PR
     needs: detect
     if: needs.detect.outputs.sha != ''
+    # GitHub Actions requires the caller job to grant the union of permissions
+    # declared in build.yml (even though release/upload-builds never run here).
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/build.yml
     with:
       ref: ${{ needs.detect.outputs.sha }}
